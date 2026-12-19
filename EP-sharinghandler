@@ -1,0 +1,88 @@
+public without sharing class EP_SharingHandler {
+
+    public static void shareSubmissions(List<Excess_Profit_Submission__c> submissions) {
+        Set<Id> accountIds = new Set<Id>();
+        for (Excess_Profit_Submission__c sub : submissions) {
+            if (sub.Account__c != null) {
+                accountIds.add(sub.Account__c);
+            }
+        }
+        if (accountIds.isEmpty()) {
+            return;
+        }
+
+        Map<Id, Set<Id>> accountToContactIds = new Map<Id, Set<Id>>();
+        for (Id accId : accountIds) {
+            accountToContactIds.put(accId, new Set<Id>());
+        }
+
+        for (Contact con : [
+            SELECT Id, AccountId
+            FROM Contact
+            WHERE AccountId IN :accountIds
+        ]) {
+            accountToContactIds.get(con.AccountId).add(con.Id);
+        }
+
+        for (AccountContactRelation acr : [
+            SELECT AccountId, ContactId
+            FROM AccountContactRelation
+            WHERE AccountId IN :accountIds
+            AND IsActive = true
+        ]) {
+            accountToContactIds.get(acr.AccountId).add(acr.ContactId);
+        }
+
+        Set<Id> allContactIds = new Set<Id>();
+        for (Set<Id> conIds : accountToContactIds.values()) {
+            allContactIds.addAll(conIds);
+        }
+        if (allContactIds.isEmpty()) {
+            return;
+        }
+
+        Map<Id, Id> contactToUserId = new Map<Id, Id>();
+        for (User usr : [
+            SELECT Id, ContactId
+            FROM User
+            WHERE ContactId IN :allContactIds
+            AND IsActive = true
+        ]) {
+            contactToUserId.put(usr.ContactId, usr.Id);
+        }
+        if (contactToUserId.isEmpty()) {
+            return;
+        }
+
+        List<Excess_Profit_Submission__Share> shares =
+            new List<Excess_Profit_Submission__Share>();
+        Set<String> seen = new Set<String>();
+
+        for (Excess_Profit_Submission__c sub : submissions) {
+            if (sub.Account__c == null) {
+                continue;
+            }
+            for (Id contactId : accountToContactIds.get(sub.Account__c)) {
+                Id userId = contactToUserId.get(contactId);
+                if (userId == null || userId == sub.OwnerId) {
+                    continue;
+                }
+                String key = sub.Id + '-' + userId;
+                if (seen.contains(key)) {
+                    continue;
+                }
+                seen.add(key);
+                shares.add(new Excess_Profit_Submission__Share(
+                    ParentId = sub.Id,
+                    UserOrGroupId = userId,
+                    AccessLevel = 'Read',
+                    RowCause = Schema.Excess_Profit_Submission__Share.RowCause.EPPortalAccess__c
+                ));
+            }
+        }
+
+        if (!shares.isEmpty()) {
+            Database.insert(shares, false);
+        }
+    }
+}
