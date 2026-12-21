@@ -1,0 +1,199 @@
+public without sharing class EP_SharingHandler {
+
+    public static void shareSubmissions(List<Excess_Profit_Submission__c> submissions) {
+        Set<Id> accountIds = new Set<Id>();
+        for (Excess_Profit_Submission__c sub : submissions) {
+            if (sub.Account__c != null) {
+                accountIds.add(sub.Account__c);
+            }
+        }
+        if (accountIds.isEmpty()) {
+            return;
+        }
+        Map<Id, Set<Id>> accountToContactIds = new Map<Id, Set<Id>>();
+        for (Id accId : accountIds) {
+            accountToContactIds.put(accId, new Set<Id>());
+        }
+        for (Contact con : [SELECT Id, AccountId FROM Contact WHERE AccountId IN :accountIds]) {
+            accountToContactIds.get(con.AccountId).add(con.Id);
+        }
+        for (AccountContactRelation acr : [SELECT AccountId, ContactId FROM AccountContactRelation WHERE AccountId IN :accountIds AND IsActive = true]) {
+            accountToContactIds.get(acr.AccountId).add(acr.ContactId);
+        }
+        Set<Id> allContactIds = new Set<Id>();
+        for (Set<Id> conIds : accountToContactIds.values()) {
+            allContactIds.addAll(conIds);
+        }
+        if (allContactIds.isEmpty()) {
+            return;
+        }
+        Map<Id, Id> contactToUserId = new Map<Id, Id>();
+        for (User usr : [SELECT Id, ContactId FROM User WHERE ContactId IN :allContactIds AND IsActive = true]) {
+            contactToUserId.put(usr.ContactId, usr.Id);
+        }
+        if (contactToUserId.isEmpty()) {
+            return;
+        }
+        List<Excess_Profit_Submission__Share> shares = new List<Excess_Profit_Submission__Share>();
+        Set<String> seen = new Set<String>();
+        for (Excess_Profit_Submission__c sub : submissions) {
+            if (sub.Account__c == null) {
+                continue;
+            }
+            for (Id contactId : accountToContactIds.get(sub.Account__c)) {
+                Id userId = contactToUserId.get(contactId);
+                if (userId == null || userId == sub.OwnerId) {
+                    continue;
+                }
+                String key = sub.Id + '-' + userId;
+                if (seen.contains(key)) {
+                    continue;
+                }
+                seen.add(key);
+                shares.add(new Excess_Profit_Submission__Share(
+                    ParentId = sub.Id,
+                    UserOrGroupId = userId,
+                    AccessLevel = 'Read',
+                    RowCause = Schema.Excess_Profit_Submission__Share.RowCause.EPPortalAccess__c
+                ));
+            }
+        }
+        if (!shares.isEmpty()) {
+            Database.insert(shares, false);
+        }
+    }
+
+    public static void handleAfterInsert(List<AccountContactRelation> newList) {
+        Map<Id, Set<Id>> accountToContactIds = new Map<Id, Set<Id>>();
+        Set<Id> contactIds = new Set<Id>();
+        for (AccountContactRelation acr : newList) {
+            if (acr.IsActive == false || acr.AccountId == null || acr.ContactId == null) {
+                continue;
+            }
+            if (!accountToContactIds.containsKey(acr.AccountId)) {
+                accountToContactIds.put(acr.AccountId, new Set<Id>());
+            }
+            accountToContactIds.get(acr.AccountId).add(acr.ContactId);
+            contactIds.add(acr.ContactId);
+        }
+        if (contactIds.isEmpty()) {
+            return;
+        }
+        Map<Id, Id> contactToUserId = getPortalUsers(contactIds);
+        if (contactToUserId.isEmpty()) {
+            return;
+        }
+        List<Excess_Profit_Submission__c> submissions = [
+            SELECT Id, Account__c, OwnerId FROM Excess_Profit_Submission__c
+            WHERE Account__c IN :accountToContactIds.keySet()
+        ];
+        if (submissions.isEmpty()) {
+            return;
+        }
+        Set<Id> submissionIds = new Set<Id>();
+        for (Excess_Profit_Submission__c sub : submissions) {
+            submissionIds.add(sub.Id);
+        }
+        Set<String> existing = new Set<String>();
+        for (Excess_Profit_Submission__Share share : [
+            SELECT ParentId, UserOrGroupId FROM Excess_Profit_Submission__Share
+            WHERE ParentId IN :submissionIds AND RowCause = 'EPPortalAccess__c'
+        ]) {
+            existing.add(share.ParentId + '-' + share.UserOrGroupId);
+        }
+        List<Excess_Profit_Submission__Share> shares = new List<Excess_Profit_Submission__Share>();
+        for (Excess_Profit_Submission__c sub : submissions) {
+            for (Id contactId : accountToContactIds.get(sub.Account__c)) {
+                Id userId = contactToUserId.get(contactId);
+                if (userId == null || userId == sub.OwnerId) {
+                    continue;
+                }
+                String key = sub.Id + '-' + userId;
+                if (existing.contains(key)) {
+                    continue;
+                }
+                existing.add(key);
+                shares.add(new Excess_Profit_Submission__Share(
+                    ParentId = sub.Id,
+                    UserOrGroupId = userId,
+                    AccessLevel = 'Read',
+                    RowCause = Schema.Excess_Profit_Submission__Share.RowCause.EPPortalAccess__c
+                ));
+            }
+        }
+        if (!shares.isEmpty()) {
+            Database.insert(shares, false);
+        }
+    }
+
+    public static void handleBeforeDelete(List<AccountContactRelation> oldList) {
+        Set<Id> deletingIds = new Set<Id>();
+        Set<Id> contactIds = new Set<Id>();
+        Set<Id> accountIds = new Set<Id>();
+        for (AccountContactRelation acr : oldList) {
+            deletingIds.add(acr.Id);
+            if (acr.AccountId != null && acr.ContactId != null) {
+                accountIds.add(acr.AccountId);
+                contactIds.add(acr.ContactId);
+            }
+        }
+        if (contactIds.isEmpty()) {
+            return;
+        }
+        Set<String> keepPairs = new Set<String>();
+        for (Contact con : [SELECT Id, AccountId FROM Contact WHERE Id IN :contactIds AND AccountId IN :accountIds]) {
+            keepPairs.add(con.AccountId + '-' + con.Id);
+        }
+        for (AccountContactRelation acr : [
+            SELECT AccountId, ContactId FROM AccountContactRelation
+            WHERE AccountId IN :accountIds AND ContactId IN :contactIds
+            AND IsActive = true AND Id NOT IN :deletingIds
+        ]) {
+            keepPairs.add(acr.AccountId + '-' + acr.ContactId);
+        }
+        Map<Id, Id> contactToUserId = getPortalUsers(contactIds);
+        Set<String> removeAccountUser = new Set<String>();
+        for (AccountContactRelation acr : oldList) {
+            if (keepPairs.contains(acr.AccountId + '-' + acr.ContactId)) {
+                continue;
+            }
+            Id userId = contactToUserId.get(acr.ContactId);
+            if (userId != null) {
+                removeAccountUser.add(acr.AccountId + '-' + userId);
+            }
+        }
+        if (removeAccountUser.isEmpty()) {
+            return;
+        }
+        Map<Id, Id> submissionToAccount = new Map<Id, Id>();
+        for (Excess_Profit_Submission__c sub : [
+            SELECT Id, Account__c FROM Excess_Profit_Submission__c WHERE Account__c IN :accountIds
+        ]) {
+            submissionToAccount.put(sub.Id, sub.Account__c);
+        }
+        if (submissionToAccount.isEmpty()) {
+            return;
+        }
+        List<Excess_Profit_Submission__Share> toDelete = new List<Excess_Profit_Submission__Share>();
+        for (Excess_Profit_Submission__Share share : [
+            SELECT Id, ParentId, UserOrGroupId FROM Excess_Profit_Submission__Share
+            WHERE ParentId IN :submissionToAccount.keySet() AND RowCause = 'EPPortalAccess__c'
+        ]) {
+            String key = submissionToAccount.get(share.ParentId) + '-' + share.UserOrGroupId;
+            if (removeAccountUser.contains(key)) {
+                toDelete.add(share);
+            }
+        }
+        if (!toDelete.isEmpty()) {
+            Database.delete(toDelete, false);
+        }
+    }
+
+    private static Map<Id, Id> getPortalUsers(Set<Id> contactIds) {
+        Map<Id, Id> contactToUserId = new Map<Id, Id>();
+        for (User usr : [SELECT Id, ContactId FROM User WHERE ContactId IN :contactIds AND IsActive = true]) {
+            contactToUserId.put(usr.ContactId, usr.Id);
+        }
+        return contactToUserId;
+    }
+}
