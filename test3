@@ -1,0 +1,7 @@
+trigger EP_AccountContactRelationTrigger on AccountContactRelation (after insert, before delete) {
+    if (Trigger.isAfter && Trigger.isInsert) {
+        EP_SharingHandler.handleAfterInsert(Trigger.new);
+    } else if (Trigger.isBefore && Trigger.isDelete) {
+        EP_SharingHandler.handleBeforeDelete(Trigger.old);
+    }
+}
