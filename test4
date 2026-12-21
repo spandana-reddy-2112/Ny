@@ -1,0 +1,26 @@
+@isTest
+private class EP_AccountContactRelationTriggerTest {
+    @isTest
+    static void testGrantAndRevoke() {
+        User ownerUser = [SELECT Id FROM User WHERE UserRoleId != null AND ContactId = null AND IsActive = true LIMIT 1];
+        Account acc1 = new Account(Name='ACR Test Account 1', EIN__c='111222333', OwnerId=ownerUser.Id);
+        Account acc2 = new Account(Name='ACR Test Account 2', EIN__c='444555666', OwnerId=ownerUser.Id);
+        insert new List<Account>{acc1, acc2};
+        Contact con = new Contact(FirstName='ACR', LastName='Portal', AccountId=acc2.Id, Email='acrportal@example.com');
+        insert con;
+        Profile p = [SELECT Id FROM Profile WHERE Name = 'External User' LIMIT 1];
+        User portalUser = new User(Alias='acrport', Email='acrportal@example.com', EmailEncodingKey='UTF-8', LastName='Portal', LanguageLocaleKey='en_US', LocaleSidKey='en_US', ProfileId=p.Id, TimeZoneSidKey='America/New_York', UserName='acrportal' + System.currentTimeMillis() + '@example.com', ContactId=con.Id);
+        insert portalUser;
+        Excess_Profit_Submission__c sub = new Excess_Profit_Submission__c(Account__c=acc1.Id, Reporting_Year__c=2026, Status__c='Current', Submission_Date__c=Date.today());
+        insert sub;
+        Test.startTest();
+        AccountContactRelation acr = new AccountContactRelation(AccountId=acc1.Id, ContactId=con.Id, IsActive=true);
+        insert acr;
+        Integer afterInsert = [SELECT COUNT() FROM Excess_Profit_Submission__Share WHERE ParentId=:sub.Id AND UserOrGroupId=:portalUser.Id AND RowCause='EPPortalAccess__c'];
+        System.assertEquals(1, afterInsert);
+        delete acr;
+        Integer afterDelete = [SELECT COUNT() FROM Excess_Profit_Submission__Share WHERE ParentId=:sub.Id AND UserOrGroupId=:portalUser.Id AND RowCause='EPPortalAccess__c'];
+        System.assertEquals(0, afterDelete);
+        Test.stopTest();
+    }
+}
